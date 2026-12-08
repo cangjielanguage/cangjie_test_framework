@@ -236,14 +236,19 @@ def parse_args():
         type=bigger_than_one_integer,
         dest="split",
         default=None,
-        help="Split cases into <num> testlist",
+        help="Split cases into <num> testlists by stable case hash; "
+             "rewrites all <num> parts (empty shards included) as "
+             "testlist_<i> + testlist_<i>_manifest.json and removes stale "
+             "artifacts of earlier --split runs; shard sizes follow the "
+             "hash distribution and may vary",
     )
     test_framework_parser.add_argument(
         "--run_split",
         type=check_for_run_split,
         dest="run_split",
         default=None,
-        help="'<A>/<B>' Split cases into <B> testlist and run part<A>",
+        help="'<A>/<B>' Run part <A> of <B> hash shards; part <A> is exactly "
+             "the same-numbered --split testlist",
     )
     test_suite_parser.add_argument(
         "--check",
