@@ -326,7 +326,7 @@ class TestSuiteTask:
                 split_num = self.run_split[1]
                 temp_count = 1
                 for case in sorted(self._search_list(base_dir, testlist_path), key=lambda x: x.name):
-                    if (temp_count + run_num) % split_num == 0:
+                    if (temp_count - run_num) % split_num == 0:
                         self._append_case_task(case, running_config, repeat_num)
                     temp_count += 1
         if sum([len(case) for case in self.task_set.values()]) < 1:
