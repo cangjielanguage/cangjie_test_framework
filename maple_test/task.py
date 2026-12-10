@@ -16,6 +16,7 @@
 #
 import copy
 import datetime
+import json
 import multiprocessing
 import platform
 import shutil
@@ -61,9 +62,18 @@ from maple_test.utils import (
     is_case,
     quote,
     safe_print,
+    shard_index,
+    shard_key,
+    SHARD_ALGORITHM,
 )
 
 CONFIG_SET = set()
+
+# Generated --split artifacts: testlist_<n>, testlist_<task>_<n> and their
+# _manifest.json companions. Only names of exactly this shape are removed by
+# TestSuiteTask._clean_split_artifacts — the suite's own ``testlist`` file
+# (and any other user file) never matches.
+SPLIT_ARTIFACT_RE = re.compile(r"^testlist(_\d+|_.+_\d+)(_manifest\.json)?$")
 
 directory_dict = dict()
 
@@ -324,11 +334,17 @@ class TestSuiteTask:
             else:
                 run_num = self.run_split[0]
                 split_num = self.run_split[1]
-                temp_count = 1
+                # Hash sharding: a case lands in shard A iff crc32 of its
+                # suite-relative posix path mod B equals A-1 — the same rule
+                # --split uses when writing testlist_<A>, so --run_split A/B
+                # always runs exactly the cases of the same-numbered --split
+                # testlist. Membership depends on each case alone: adding,
+                # removing or blocking cases never reshuffles other cases
+                # between shards. The sort only keeps iteration (and hence
+                # result-file) order stable; it no longer affects membership.
                 for case in sorted(self._search_list(base_dir, testlist_path), key=lambda x: x.name):
-                    if (temp_count - run_num) % split_num == 0:
+                    if shard_index(shard_key(case.name), split_num) == run_num - 1:
                         self._append_case_task(case, running_config, repeat_num)
-                    temp_count += 1
         if sum([len(case) for case in self.task_set.values()]) < 1:
             logger.info(
                 "Path %s not in testlist, be sure add path to testlist", str(self.path),
@@ -751,24 +767,82 @@ class TestSuiteTask:
 
     def split(self, num):
         logger = configs.LOGGER
+        self._clean_split_artifacts()
         for task_name in self.task_set:
             temp = sorted([str(i) for i in self.task_set[task_name] if i.result[0] != UNRESOLVED])
             for x in range(len(temp)):
-                temp[x] = temp[x].replace('_' + task_name, '').split(os.sep, 1)[1]
+                # str(SingleTask) = <suite_dir_name>/<case.name>: strip the
+                # suite dir component to get the exact suite-relative path
+                # --run_split hashes (case.name). Do NOT run '_<config-name>'
+                # string surgery on the entry: it has never matched the
+                # SingleTask name format (vestigial since the initial
+                # commit), corrupts paths that merely contain _<config-name>
+                # as a substring, and would diverge this hash key from
+                # run_split's.
+                temp[x] = temp[x].split(os.sep, 1)[1]
             each_list = [[] for _ in range(num)]
             testlist_str = '[ALL-TEST-CASE]\n'
-            for i in range(len(temp)):
-                each_list[i % num].append(temp[i])
+            # Hash sharding (see _form_task_set run_split branch): list i+1
+            # collects the cases whose crc32(relpath) mod num equals i, so
+            # --run_split A/N always matches testlist_<A> here. Entries stay
+            # in sorted order within each shard.
+            for entry in temp:
+                each_list[shard_index(shard_key(entry), num)].append(entry)
+            # Every shard gets its files, empty ones included (header-only
+            # testlist, case_count 0 manifest): file presence must not be
+            # the only signal of "shard is non-empty", or a shard that
+            # becomes empty after suite changes would keep its stale files
+            # and disagree with what --run_split executes.
             for i in range(num):
-                if each_list[i]:
-                    if len(self.task_set) == 1:
-                        name = os.path.join(str(self.path), 'testlist_{}'.format(i + 1))
-                    else:
-                        name = os.path.join(str(self.path), 'testlist_{}_{}'.format(task_name, i + 1))
-                    temp_case_str = testlist_str + '\n'.join(each_list[i])
-                    with open(name, 'w') as f:
-                        f.write(temp_case_str)
-                    logger.info('Test case part {} listed in {}'.format(i + 1, name))
+                if len(self.task_set) == 1:
+                    name = os.path.join(str(self.path), 'testlist_{}'.format(i + 1))
+                    manifest_name = os.path.join(
+                        str(self.path), 'testlist_{}_manifest.json'.format(i + 1))
+                else:
+                    name = os.path.join(str(self.path), 'testlist_{}_{}'.format(task_name, i + 1))
+                    manifest_name = os.path.join(
+                        str(self.path), 'testlist_{}_{}_manifest.json'.format(task_name, i + 1))
+                with open(name, 'w') as f:
+                    f.write(testlist_str + '\n'.join(each_list[i]))
+                # Shard membership snapshot for cross-run reconciliation:
+                # diffing two manifests shows exactly which cases entered
+                # or left a shard, even after suite content changes.
+                manifest = {
+                    "suite_root": str(self.path),
+                    "shard": i + 1,
+                    "num_shards": num,
+                    "algorithm": SHARD_ALGORITHM,
+                    "case_count": len(each_list[i]),
+                    "cases": each_list[i],
+                }
+                with open(manifest_name, 'w', encoding='utf-8') as f:
+                    json.dump(manifest, f, ensure_ascii=False, indent=2)
+                logger.info('Test case part {} listed in {} ({} cases)'.format(
+                    i + 1, name, len(each_list[i])))
+
+    def _clean_split_artifacts(self):
+        """Remove testlist/manifest files written by earlier --split runs.
+
+        Earlier runs may have used a different shard count, and hash
+        sharding allows empty shards: without this cleanup a shard that
+        becomes empty would keep its stale files — --split neither rewrites
+        nor deletes them, and the same-numbered testlist would no longer
+        match what --run_split executes. Only names of exactly the
+        generated shape (SPLIT_ARTIFACT_RE) are removed; the suite's own
+        ``testlist`` file never matches.
+        """
+        logger = configs.LOGGER
+        for entry in os.listdir(str(self.path)):
+            if not SPLIT_ARTIFACT_RE.match(entry):
+                continue
+            target = os.path.join(str(self.path), entry)
+            if not os.path.isfile(target):
+                continue
+            try:
+                os.remove(target)
+                logger.info("Removed stale split artifact {}".format(entry))
+            except OSError as e:
+                logger.info("Could not remove stale split artifact {}: {}".format(entry, e))
 
     def gen_brief_summary(self, print_type):
         total = sum(self.result.values())

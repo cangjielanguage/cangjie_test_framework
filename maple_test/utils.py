@@ -24,6 +24,7 @@ import timeit
 import re
 import platform
 import shlex
+import zlib
 from functools import wraps
 from pathlib import Path
 from typing import Set
@@ -170,6 +171,30 @@ def complete_path(path):
     if not path.exists():
         return Path(os.path.realpath(str(path)))
     return path.expanduser().resolve()
+
+
+SHARD_ALGORITHM = "crc32(posix-relative-path, utf-8) mod num_shards"
+
+
+def shard_key(text):
+    """Canonical sharding key of a case: separators normalized to '/'.
+
+    Both --split and --run_split hash the suite-relative path of a case.
+    Normalizing os.sep to '/' makes shard membership identical for the
+    same suite checked out on Windows and on Linux.
+    """
+    return text.replace(os.sep, "/")
+
+
+def shard_index(key, num_shards):
+    """Stable hash shard of *key*, in [0, num_shards).
+
+    Uses zlib.crc32 — NOT built-in hash(), whose PYTHONHASHSEED
+    randomization differs per process. Membership depends only on the
+    case's own key, so adding, removing or blocking one case never moves
+    any other case between shards.
+    """
+    return zlib.crc32(key.encode("utf-8")) % num_shards
 
 
 def filter_line(line, flag=None, condition=None):

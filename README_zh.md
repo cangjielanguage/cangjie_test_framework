@@ -161,9 +161,9 @@ Test Framework arguments:
                         Print test cases with specified results, -pPASS -pFAIL, to print all test case that failed or passed, UNRESOLVED test case results are not displayed by default.
   --progress {silent,normal,no_flush_progress}
                         set progress type, silent: Don't show progress, normal: one line progress bar, update per second, no_flush_progress: print test progress per 10 seconds
-  --split SPLIT         Split cases into <num> testlist
+  --split SPLIT         Split cases into <num> testlists by stable case hash; rewrites all <num> parts (empty shards included) as testlist_<i> + testlist_<i>_manifest.json and removes stale artifacts of earlier --split runs; shard sizes follow the hash distribution and may vary
   --run_split RUN_SPLIT
-                        '<A>/<B>' Split cases into <B> testlist and run part<A>
+                        '<A>/<B>' Run part <A> of <B> hash shards; part <A> is exactly the same-numbered --split testlist
 
 Test Suite arguments:
   test_paths            Test suite path
